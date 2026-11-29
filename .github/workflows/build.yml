@@ -1,4 +1,4 @@
-name: Build ZenOS PW5
+name: Build ZenOS PW5 v3.2
 
 on:
   push:
@@ -29,17 +29,9 @@ jobs:
           mkdir -p dist/my_os dist/documents dist/books dist/music
           cp my_ui dist/my_os/
 
-          curl -fL https://github.com/moparisthebest/static-curl/releases/latest/download/curl-armhf -o dist/my_os/curl
           curl -fL https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/main/fonts/ttf/Lora-Regular.ttf -o dist/my_os/Lora-Regular.ttf
           curl -fL https://raw.githubusercontent.com/googlefonts/roboto/main/src/hinted/Roboto-Regular.ttf -o dist/my_os/Roboto-Regular.ttf
 
-          printf '# Dinh dang: Ten kenh|Link stream MP3\nSomaFM Groove Salad (Chill)|http://ice1.somafm.com/groovesalad-128-mp3\nSomaFM Drone Zone (Tap trung)|http://ice1.somafm.com/dronezone-128-mp3\nNightwave Plaza (Lo-Fi)|https://radio.plaza.one/mp3\nRadio Paradise (Nhac nhe)|https://stream.radioparadise.com/mp3-192\n' > dist/my_os/radio.txt
+          printf 'Chào mừng bạn đến với ZenOS v3.2 trên Kindle Paperwhite 5!\n\n- Kéo từ mép trên màn hình xuống (hoặc chạm thanh giờ trên cùng) để mở bảng chỉnh Độ sáng, Độ vàng, Âm lượng, Bluetooth và Chế độ Đêm.\n\n- Khi đang ở các trang con hoặc đang đọc sách, hãy vuốt từ thanh ngang đen dưới đáy lên để quay về Trang chủ.\n\n- Chép thêm sách (.txt chuẩn UTF-8) vào thư mục books/ và nhạc (.mp3, .flac, .wav) vào thư mục music/ trên ổ đĩa Kindle.\n\n- Nhấn nhẹ nút Nguồn 1 lần bất kỳ lúc nào để thoát nhanh về Kindle gốc.\n' > dist/books/Huong_Dan_ZenOS.txt
 
-          printf 'Chào mừng bạn đến với ZenOS trên Kindle Paperwhite 5!\n\nBạn có thể chép thêm sách (.txt chuẩn UTF-8) vào thư mục books/ và nhạc (.mp3, .flac, .wav) vào thư mục music/ trên ổ đĩa Kindle.\n\nĐể nghe nhạc trực tuyến, hãy kết nối tai nghe trong mục Bluetooth, bật Wi-Fi và chọn một kênh ở tab Âm nhạc -> Trực tuyến. Sau đó quay lại đọc sách, thanh điều khiển nhỏ sẽ tự động xuất hiện ở phía dưới.\n' > dist/books/Huong_Dan_ZenOS.txt
-
-          printf '#!/bin/sh\nstop lab126_gui\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\ncp /mnt/us/my_os/curl /var/tmp/curl\nchmod +x /var/tmp/my_ui /var/tmp/curl\n/var/tmp/my_ui\ncd / && start lab126_gui\n' > dist/documents/MyOS.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kindle-PW5-ZenOS
-          path: dist/
+          printf '#!/bin/sh\nLOG="/mnt/us/my_os/zenos.log"\necho "=== Start ZenOS v3.2 ===" > "$LOG"\ntrap "" TERM\nstop lab126_gui >> "$LOG" 2>&1\nusleep 1250000\ntrap - TERM\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\n/var/tmp/my_ui >> "$LOG" 2>&1\necho "Exit code: $?" >> "$LOG"\ncd / && start lab126_gui >> "$LOG" 2>&1\n'
