@@ -1,0 +1,10 @@
+{
+  "items": [
+    {
+      "name": "Chay MyOS",
+      "priority": 1,
+      "action": "/mnt/us/extensions/MyOS/MyOS.sh",
+      "exitmenu": true
+    }
+  ]
+}
