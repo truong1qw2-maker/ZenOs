@@ -1,4 +1,4 @@
-name: Build ZenOS PW5 v4.0 (MuPDF)
+name: Build ZenOS PW5 v5.3
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
 
       - name: Cai dat koxtoolchain kindlehf
         run: |
-          sudo apt-get update && sudo apt-get install -y zstd
+          sudo apt-get update && sudo apt-get install -y zstd python3-pil
           curl -fL https://github.com/koreader/koxtoolchain/releases/latest/download/kindlehf.tar.zst -o kindlehf.tar.zst
           tar --zstd -xf kindlehf.tar.zst -C "$HOME"
           echo "$HOME/x-tools/arm-kindlehf-linux-gnueabihf/bin" >> "$GITHUB_PATH"
@@ -24,7 +24,7 @@ jobs:
           path: mupdf
           key: mupdf-1.24.9-kindlehf-v1
 
-      - name: Build MuPDF cho PW5 (chi chay lan dau ~5 phut)
+      - name: Build MuPDF cho PW5
         if: steps.cache-mupdf.outputs.cache-hit != 'true'
         run: |
           curl -fL https://mupdf.com/downloads/archive/mupdf-1.24.9-source.tar.gz -o mupdf.tar.gz
@@ -45,7 +45,7 @@ jobs:
             USE_SYSTEM_LIBS=no USE_TESSERACT=no \
             XCFLAGS="-O2 -ffp-contract=off" libs
 
-      - name: Build FBInk va ZenOS v4.0
+      - name: Build FBInk va ZenOS v5.3
         run: |
           git clone --recursive https://github.com/NiLuJe/FBInk.git
           make -C FBInk staticlib KINDLE=1 CROSS_TC=arm-kindlehf-linux-gnueabihf
@@ -53,15 +53,37 @@ jobs:
           arm-kindlehf-linux-gnueabihf-gcc -O2 -I./FBInk -I./mupdf/include -I. -c main.c -o main.o
           arm-kindlehf-linux-gnueabihf-g++ -O2 main.o ./FBInk/Release/libfbink.a ./mupdf/build/release/libmupdf.a ./mupdf/build/release/libmupdf-third.a -lm -lpthread -ldl -static-libstdc++ -static-libgcc -o my_ui
 
-      - name: Dong goi cho Kindle PW5
+      - name: Dong goi cho Kindle PW5 (Tao anh bia & Che do thoat nhanh)
         run: |
           mkdir -p dist/my_os dist/documents dist/books dist/music
           cp my_ui dist/my_os/
           curl -fL https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/main/fonts/ttf/Lora-Regular.ttf -o dist/my_os/Lora-Regular.ttf
           curl -fL https://raw.githubusercontent.com/googlefonts/roboto/main/src/hinted/Roboto-Regular.ttf -o dist/my_os/Roboto-Regular.ttf
 
-          printf 'Chào mừng bạn đến với ZenOS v4.0 (MuPDF)!\n\n- Hỗ trợ đọc trực tiếp: .epub (kèm ảnh bìa & minh họa), .pdf, .cbz, .fb2, .xps, .txt trong thư mục books/.\n- Hỗ trợ phát nhạc offline: .mp3, .flac, .wav trong thư mục music/.\n' > dist/books/Huong_Dan_ZenOS.txt
-          printf '#!/bin/sh\nLOG="/mnt/us/my_os/zenos.log"\necho "=== Start ZenOS v4.0 ===" > "$LOG"\ntrap "" TERM\nstop lab126_gui >> "$LOG" 2>&1\nusleep 1250000\ntrap - TERM\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\n/var/tmp/my_ui >> "$LOG" 2>&1\necho "Exit code: $?" >> "$LOG"\ncd / && start lab126_gui >> "$LOG" 2>&1\n' > dist/documents/MyOS.sh
+          # Tao anh bia ZenOS (600x800) de hien ben ngoai thu vien Kindle
+          python3 - << 'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          im = Image.new("RGB", (600, 800), (244, 243, 238))
+          d = ImageDraw.Draw(im)
+          d.rectangle([28, 28, 572, 772], outline=(30, 30, 30), width=4)
+          d.ellipse([190, 170, 410, 390], outline=(30, 30, 30), width=5)
+          d.ellipse([235, 215, 365, 345], outline=(90, 90, 90), width=3)
+          d.line([300, 140, 300, 420], fill=(30, 30, 30), width=3)
+          d.line([160, 280, 440, 280], fill=(30, 30, 30), width=3)
+          f_big = ImageFont.truetype("dist/my_os/Lora-Regular.ttf", 84)
+          f_sm = ImageFont.truetype("dist/my_os/Roboto-Regular.ttf", 28)
+          d.text((300, 495), "ZenOS", fill=(20, 20, 20), font=f_big, anchor="mm")
+          d.text((300, 575), "MINIMALIST READING OS", fill=(95, 95, 95), font=f_sm, anchor="mm")
+          im.save("dist/my_os/zenos_cover.jpg", quality=92)
+          PY
+
+          printf 'Chào mừng bạn đến với ZenOS v5.3!\n\n- Bấm Aa khi đọc sách để chỉnh cỡ chữ (8-18pt) và phông chữ (Có chân / Không chân).\n- Bấm HL khi đọc để tô Highlight câu.\n- Vuốt thanh ngang đáy lên để về Trang chủ.\n' > dist/books/Huong_Dan_ZenOS.txt
+
+          # MyOS.sh: Gan anh bia ngoai Kindle + Chay che do thoat nhanh (<0.3s)
+          printf '#!/bin/sh\nsqlite3 /var/local/cc.db "UPDATE \x27Entries\x27 SET p_thumbnail = \x27/mnt/us/my_os/zenos_cover.jpg\x27 WHERE p_location = \x27/mnt/us/documents/MyOS.sh\x27;" 2>/dev/null\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\nZENOS_FAST=1 /var/tmp/my_ui >/mnt/us/my_os/zenos.log 2>&1\n' > dist/documents/MyOS.sh
+
+          # MyOS_FullRAM.sh: Du phong cho sach PDF cuc nang (>100MB)
+          printf '#!/bin/sh\ntrap "" TERM\nstop lab126_gui >/dev/null 2>&1\nusleep 400000\ntrap - TERM\nsqlite3 /var/local/cc.db "UPDATE \x27Entries\x27 SET p_thumbnail = \x27/mnt/us/my_os/zenos_cover.jpg\x27 WHERE p_location = \x27/mnt/us/documents/MyOS.sh\x27;" 2>/dev/null\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\n/var/tmp/my_ui >/mnt/us/my_os/zenos.log 2>&1\ncd / && start lab126_gui >/dev/null 2>&1\n' > dist/documents/MyOS_FullRAM.sh
 
       - uses: actions/upload-artifact@v4
         with:
