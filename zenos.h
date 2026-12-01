@@ -187,6 +187,10 @@ void search_inside_book_cancel(void);
 void search_inside_book_user_cancel(void);
 bool search_inside_book_cancelled(void);
 void search_inside_book_progress(int *done, int *total);
+/* Aliases used by main.c / ui_views.c (v6.0-fix) */
+bool reader_search_active(void);
+bool reader_search_cancelled(void);
+void reader_search_progress(int *done, int *total);
 
 /* --- ui_views.c --- */
 void render_ui(bool full_flash);

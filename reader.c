@@ -371,6 +371,11 @@ void search_inside_book_progress(int *done, int *total) {
     if (total) *total = g_search_total_pages;
 }
 
+/* --- Aliases: main.c / ui_views.c goi bang ten reader_search_* --- */
+bool reader_search_active(void) { return search_inside_book_active(); }
+bool reader_search_cancelled(void) { return search_inside_book_cancelled(); }
+void reader_search_progress(int *done, int *total) { search_inside_book_progress(done, total); }
+
 bool search_inside_book_step(void) {
     if (!g_search_active) return false;
     if (!g_fz || !g_doc || g_search_book != g_cur_book || g_page_count != g_search_total_pages) {
