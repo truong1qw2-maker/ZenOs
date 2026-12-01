@@ -79,7 +79,7 @@ extern int g_bm_n;
 extern int g_year_goal, g_day_goal, g_font_pt10, g_font_family, g_margin_pt, g_line_h10;
 extern bool g_stats_dirty;
 
-/* --- gfx.c (Canvas RAM + Text Queue) --- */
+/* --- gfx.c --- */
 void gfx_init(void);
 void gfx_cleanup(void);
 void gfx_clear(uint8_t gray);
