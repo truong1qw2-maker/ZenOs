@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <linux/input.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -22,6 +23,12 @@ int g_brightness = 10, g_warmth = 8;
 
 static bool g_fast_mode = false;
 static time_t g_read_ts = 0;
+static time_t g_stats_flush_ts = 0;
+static time_t g_search_render_ts = 0;
+static time_t g_bt_refresh_ts = 0;
+static time_t g_reader_ui_ts = 0;
+static bool g_audio_state_seen = false, g_audio_state_running = false;
+static int g_audio_state_track = -1, g_audio_state_pct = -1, g_audio_state_dur = -1;
 typedef struct { int fd; bool is_pwr; int min_x, max_x, min_y, max_y; } TouchDev;
 static TouchDev g_touch[8]; static int g_touch_n = 0;
 
@@ -31,6 +38,8 @@ static void init_touch(void) {
         for (size_t i = 0; i < cnt && g_touch_n < 8; i++) {
             if (!devs[i].matched || devs[i].fd < 0) continue;
             TouchDev *td = &g_touch[g_touch_n++]; td->fd = devs[i].fd;
+            int fd_flags = fcntl(td->fd, F_GETFL);
+            if (fd_flags >= 0) fcntl(td->fd, F_SETFL, fd_flags | O_NONBLOCK);
             td->is_pwr = (devs[i].type & INPUT_POWER_BUTTON) && !(devs[i].type & INPUT_TOUCHSCREEN);
             if (g_fast_mode) ioctl(td->fd, EVIOCGRAB, 1);
             if (!td->is_pwr) {
@@ -46,17 +55,54 @@ static void init_touch(void) {
 }
 
 static void release_touch(void) {
-    for (int i = 0; i < g_touch_n; i++) { if (g_fast_mode) ioctl(g_touch[i].fd, EVIOCGRAB, 0); close(g_touch[i].fd); }
+    for (int i = 0; i < g_touch_n; i++) {
+        if (g_touch[i].fd < 0) continue;
+        if (g_fast_mode) ioctl(g_touch[i].fd, EVIOCGRAB, 0);
+        close(g_touch[i].fd);
+    }
 }
 
-static bool wait_gesture(int *sx, int *sy, int *ex, int *ey) {
-    if (g_touch_n == 0) { sleep(2); return false; }
+static int next_poll_timeout_ms(void) {
+    if (reader_search_active()) return 100;
+    if (g_view == VIEW_BT) return 500;
+    if (g_view == VIEW_MUSIC || g_audio_running || g_audio_state_running) return 2000;
+    return 30000;
+}
+
+static bool audio_ui_state_changed(void) {
+    bool running = false;
+    int track = 0, pct = 0, dur = 0;
+    audio_get_state(&running, &track, &pct, &dur);
+    bool changed = !g_audio_state_seen || running != g_audio_state_running ||
+                   track != g_audio_state_track || pct != g_audio_state_pct || dur != g_audio_state_dur;
+    g_audio_state_seen = true;
+    g_audio_state_running = running;
+    g_audio_state_track = track;
+    g_audio_state_pct = pct;
+    g_audio_state_dur = dur;
+    return changed;
+}
+
+static bool wait_gesture(int *sx, int *sy, int *ex, int *ey, int timeout_ms) {
+    if (g_touch_n == 0) { usleep((useconds_t)timeout_ms * 1000U); return false; }
     struct pollfd pfds[8]; for (int i = 0; i < g_touch_n; i++) { pfds[i].fd = g_touch[i].fd; pfds[i].events = POLLIN; }
     static int cur_x = 0, cur_y = 0, down_x = 0, down_y = 0;
     static bool touching = false, has_start = false; bool released = false;
     while (1) {
-        if (poll(pfds, (nfds_t)g_touch_n, 30000) <= 0) return false;
+        if (poll(pfds, (nfds_t)g_touch_n, timeout_ms) <= 0) {
+            touching = false;
+            has_start = false;
+            released = false;
+            return false;
+        }
         for (int i = 0; i < g_touch_n; i++) {
+            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (g_fast_mode) ioctl(g_touch[i].fd, EVIOCGRAB, 0);
+                close(g_touch[i].fd);
+                g_touch[i].fd = -1;
+                pfds[i].fd = -1;
+                continue;
+            }
             if (!(pfds[i].revents & POLLIN)) continue;
             struct input_event ev;
             while (read(g_touch[i].fd, &ev, sizeof(ev)) == sizeof(ev)) {
@@ -79,6 +125,14 @@ static bool wait_gesture(int *sx, int *sy, int *ex, int *ey) {
                         *sy = (down_y - td->min_y) * (int)g_sh / (td->max_y - td->min_y + 1);
                         *ex = (cur_x - td->min_x) * (int)g_sw / (td->max_x - td->min_x + 1);
                         *ey = (cur_y - td->min_y) * (int)g_sh / (td->max_y - td->min_y + 1);
+                        if (*sx < 0) *sx = 0;
+                        if (*sx >= (int)g_sw) *sx = (int)g_sw - 1;
+                        if (*ex < 0) *ex = 0;
+                        if (*ex >= (int)g_sw) *ex = (int)g_sw - 1;
+                        if (*sy < 0) *sy = 0;
+                        if (*sy >= (int)g_sh) *sy = (int)g_sh - 1;
+                        if (*ey < 0) *ey = 0;
+                        if (*ey >= (int)g_sh) *ey = (int)g_sh - 1;
                         touching = false; has_start = false; released = false; return true;
                     }
                 }
@@ -87,11 +141,29 @@ static bool wait_gesture(int *sx, int *sy, int *ex, int *ey) {
     }
 }
 
-static void enter_reader(void) { g_view = VIEW_READER; g_read_ts = time(NULL); g_font_panel = false; g_toc_open = false; stats_record_open(); }
-static void leave_reader_tick(int add_p) { time_t now = time(NULL); stats_add_read(add_p, (int)(now - g_read_ts)); g_read_ts = now; }
+static void enter_reader(void) {
+    g_view = VIEW_READER;
+    g_read_ts = time(NULL);
+    g_reader_ui_ts = g_read_ts;
+    g_font_panel = false;
+    g_toc_open = false;
+    stats_record_open();
+    stats_save();
+}
+static void leave_reader_tick(int add_p) {
+    time_t now = time(NULL);
+    stats_add_read(add_p, (int)(now - g_read_ts), false);
+    g_read_ts = now;
+}
+static void reset_search_results(void) {
+    search_inside_book_cancel();
+    g_search_page = 0;
+    g_hit_n = 0;
+}
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN); srand((unsigned int)time(NULL));
+    g_stats_flush_ts = time(NULL);
     const char *fm = getenv("ZENOS_FAST"); g_fast_mode = (fm && fm[0] == '1');
     if (g_fast_mode) exec_lipc_safe("com.lab126.powerd", "preventScreenSaver", "1", NULL);
 
@@ -108,14 +180,61 @@ int main(void) {
 
     load_books(); hl_load(); bm_load();
     int sb = 0, sp = 0; stats_load(&sb, &sp);
-    if (g_book_count > 0) { if (sb < 0 || sb >= g_book_count) { sb = 0; sp = 0; } open_book_idx(sb, sp); }
-    load_tracks(); refresh_bt_info(); init_touch();
+    if (g_book_count > 0) {
+        bool has_current_book = false;
+        for (int i = 0; i < g_book_count; i++) {
+            if (g_last_book_path[0] && strcmp(g_books[i].path, g_last_book_path) == 0) {
+                sb = i;
+                has_current_book = true;
+                break;
+            }
+        }
+        if (sb < 0 || sb >= g_book_count) { sb = 0; sp = 0; }
+        open_book_idx(sb, has_current_book ? -1 : sp);
+    }
+    load_tracks(); refresh_bt_info(); g_bt_refresh_ts = time(NULL); init_touch();
     render_ui(true);
 
     bool running = true;
     while (running) {
         int sx = 0, sy = 0, ex = 0, ey = 0;
-        if (!wait_gesture(&sx, &sy, &ex, &ey)) { render_ui(false); continue; }
+        if (reader_search_active() && g_view != VIEW_SEARCH) reset_search_results();
+        if (!wait_gesture(&sx, &sy, &ex, &ey, next_poll_timeout_ms())) {
+            if (reader_search_active()) {
+                search_inside_book_step();
+                time_t now = time(NULL);
+                if (now - g_search_render_ts >= 1 || !reader_search_active()) {
+                    render_ui(false);
+                    g_search_render_ts = now;
+                }
+            } else {
+                bool redraw = false;
+                time_t now = time(NULL);
+                if (g_view == VIEW_READER) {
+                    leave_reader_tick(0);
+                    if (now - g_stats_flush_ts >= 60) {
+                        stats_save();
+                        g_stats_flush_ts = now;
+                    }
+                    if (now - g_reader_ui_ts >= 60) {
+                        redraw = true;
+                        g_reader_ui_ts = now;
+                    }
+                }
+                if (g_view == VIEW_MUSIC || g_audio_running || g_audio_state_running)
+                    redraw = audio_ui_state_changed() || redraw;
+                if (g_view == VIEW_BT) {
+                    bool refresh = now - g_bt_refresh_ts >= 5;
+                    if (refresh) { refresh_bt_info(); g_bt_refresh_ts = now; }
+                    redraw = refresh || bt_consume_dirty() || redraw;
+                } else if (g_curtain_open) {
+                    redraw = bt_consume_dirty() || redraw;
+                }
+                if (redraw || (g_view != VIEW_READER && g_view != VIEW_MUSIC && g_view != VIEW_BT))
+                    render_ui(false);
+            }
+            continue;
+        }
         if (sx == -999) { running = false; break; }
         int dx = ex - sx, dy = ey - sy, x = ex, y = ey; bool flash = false;
 
@@ -123,7 +242,7 @@ int main(void) {
             if (dy < -90 || y > 1150 || hit((HitBox){60, 1000, 220, 1135}, x, y)) { g_curtain_open = false; render_ui(true); continue; }
             if (y >= 40 && y <= 230) {
                 if (x < 340) { g_dark_mode = !g_dark_mode; stats_save(); flash = true; }
-                else if (x < 618) { g_curtain_open = false; refresh_bt_info(); g_view = VIEW_BT; flash = true; }
+                else if (x < 618) { g_curtain_open = false; refresh_bt_info(); g_bt_refresh_ts = time(NULL); g_view = VIEW_BT; flash = true; }
                 else if (x < 894) { g_curtain_open = false; g_playlist_open = false; g_view = VIEW_MUSIC; flash = true; }
                 else { running = false; break; }
             } else if (y >= 270 && y <= 375 && x >= 830 && g_track_count > 0) {
@@ -152,7 +271,10 @@ int main(void) {
 
         int px = ((int)g_sw - 500) / 2;
         if (g_audio_running && sy <= 96 && x >= px && x <= px + 500) {
-            if (x < px + 70) { if (g_view == VIEW_READER) leave_reader_tick(0); g_playlist_open = false; g_view = VIEW_MUSIC; flash = true; }
+            if (x < px + 70) {
+                if (g_view == VIEW_READER) { leave_reader_tick(0); stats_save(); }
+                g_playlist_open = false; g_view = VIEW_MUSIC; flash = true;
+            }
             else if (x >= px + 400 && g_track_count > 0) audio_play_idx((g_cur_track + 1) % g_track_count);
             else audio_stop();
             render_ui(flash); continue;
@@ -163,7 +285,7 @@ int main(void) {
             refresh_bt_info(); g_curtain_open = true; render_ui(true); continue;
         }
         if ((sy > 1470 && dy < -70) || (sy >= 1575 && abs(dy) < 40 && x >= 360 && x <= 876)) {
-            if (g_view == VIEW_READER) leave_reader_tick(0);
+            if (g_view == VIEW_READER) { leave_reader_tick(0); stats_save(); }
             if (g_view != VIEW_HOME) { g_playlist_open = false; g_font_panel = false; g_toc_open = false; g_view = VIEW_HOME; render_ui(true); }
             continue;
         }
@@ -178,78 +300,126 @@ int main(void) {
                 else { g_prog_tab = 0; g_view = VIEW_PROGRESS; flash = true; }
             } else if (y >= 996 && y <= 1400) { g_prog_tab = (x < 618) ? 0 : 1; g_view = VIEW_PROGRESS; flash = true; }
         } else if (g_view == VIEW_PROGRESS) {
-            if (y >= 130 && y <= 215) g_prog_tab = (x < 618) ? 0 : 1;
+            if (y >= 130 && y <= 215) {
+                if (x >= 72 && x <= 600) g_prog_tab = 0;
+                else if (x >= 636 && x <= 1164) g_prog_tab = 1;
+            }
             else if (g_prog_tab == 0) {
                 if (y >= 365 && y <= 440) {
                     if (x >= 100 && x <= 280 && g_year_goal > 1) { g_year_goal--; stats_save(); }
                     else if (x >= 290 && x <= 470) { g_year_goal++; stats_save(); }
-                    else if (x >= 680 && g_book_count > 0) mark_book_done(g_books[g_cur_book].path);
+                    else if (x >= 680 && g_book_count > 0) toggle_book_done(g_books[g_cur_book].path);
                 } else if (y >= 610 && y <= 680) {
                     if (x >= 100 && x <= 260 && g_day_goal > 5) { g_day_goal -= 5; stats_save(); }
                     else if (x >= 270 && x <= 430) { g_day_goal += 5; stats_save(); }
                 } else if (y >= 1450 && y <= 1535) {
                     int tot_p = (g_hl_n + 4) / 5;
-                    if (x < 320 && g_hl_page > 0) g_hl_page--; else if (x > 920 && g_hl_page + 1 < tot_p) g_hl_page++;
-                } else if (y >= 772 && y <= 1435) {
+                    if (hit((HitBox){72, 1456, 292, 1530}, x, y) && g_hl_page > 0) g_hl_page--;
+                    else if (hit((HitBox){944, 1456, 1164, 1530}, x, y) && g_hl_page + 1 < tot_p) g_hl_page++;
+                } else if (y >= 772 && y < 1432) {
                     int slot = (y - 772) / 132, hl_idx = g_hl_n - 1 - g_hl_page * 5 - slot;
-                    if (hl_idx >= 0 && hl_idx < g_hl_n) {
-                        for (int b = 0; b < g_book_count; b++) if (strcmp(g_books[b].path, g_hls[hl_idx].path) == 0) {
-                            open_book_idx(b, g_hls[hl_idx].page); enter_reader(); flash = true; break;
+                    if (slot < 5 && hl_idx >= 0 && hl_idx < g_hl_n) {
+                        if (x >= 1070 && x <= 1164 && slot < 5) {
+                            hl_delete(hl_idx);
+                            if (g_hl_page * 5 >= g_hl_n && g_hl_page > 0) g_hl_page--;
+                        } else {
+                            for (int b = 0; b < g_book_count; b++) if (strcmp(g_books[b].path, g_hls[hl_idx].path) == 0) {
+                                open_book_idx(b, g_hls[hl_idx].page); enter_reader(); flash = true; break;
+                            }
                         }
                     }
                 }
             } else if (y >= 440 && y <= 540 && x >= 800) stats_recover_now();
         } else if (g_view == VIEW_SEARCH) {
-            if (y >= 130 && y <= 200) { if (x >= 640 && x <= 895) g_search_scope = 0; else if (x >= 910) g_search_scope = 1; }
+            if (y >= 130 && y <= 200) {
+                if (x >= 640 && x <= 895 && g_search_scope != 0) { g_search_scope = 0; reset_search_results(); }
+                else if (x >= 910 && g_search_scope != 1) { g_search_scope = 1; reset_search_results(); }
+            }
             else if (y >= 230 && y <= 310 && x >= 940) g_telex_on = !g_telex_on;
-            else if (y >= 340 && y <= 980) {
-                int slot = (y - 340) / 110;
-                if (g_search_scope == 0) {
-                    int m = 0;
-                    for (int i = 0; i < g_book_count; i++) {
-                        if (g_search_q[0] && !strcasestr(g_books[i].title, g_search_q)) continue;
-                        if (m == slot) { open_book_idx(i, 0); enter_reader(); flash = true; break; }
-                        m++;
+            else if (y >= 916 && y <= 980) {
+                int tot_res = (g_search_scope == 0) ? g_book_count : g_hit_n;
+                if (g_search_scope == 0 && g_search_q[0]) {
+                    tot_res = 0;
+                    for (int i = 0; i < g_book_count; i++)
+                        if (contains_case_insensitive(g_books[i].title, g_search_q)) tot_res++;
+                }
+                int tot_p = (tot_res + 4) / 5;
+                if (hit((HitBox){72, 916, 252, 978}, x, y) && g_search_page > 0) g_search_page--;
+                else if (hit((HitBox){984, 916, 1164, 978}, x, y) && g_search_page + 1 < tot_p) g_search_page++;
+            } else if (y >= 340 && y < 890) {
+                if (g_search_scope == 1 && reader_search_active()) {
+                    if (hit((HitBox){490, 540, 746, 604}, x, y)) search_inside_book_user_cancel();
+                } else {
+                    int slot = (y - 340) / 110;
+                    if (g_search_scope == 0) {
+                        int m = 0;
+                        for (int i = 0; i < g_book_count; i++) {
+                            if (g_search_q[0] && !contains_case_insensitive(g_books[i].title, g_search_q)) continue;
+                            if (m == g_search_page * 5 + slot) { open_book_idx(i, -1); enter_reader(); flash = true; break; }
+                            m++;
+                        }
+                    } else {
+                        int hit_idx = g_search_page * 5 + slot;
+                        if (slot >= 0 && slot < 5 && hit_idx < g_hit_n) {
+                            g_cur_page = g_hits[hit_idx].page;
+                            if (g_book_count > 0) book_pos_set(g_books[g_cur_book].path, g_cur_page);
+                            enter_reader(); flash = true;
+                        }
                     }
-                } else if (slot >= 0 && slot < g_hit_n) { g_cur_page = g_hits[slot].page; enter_reader(); flash = true; }
+                }
             } else if (y >= 1060 && y <= 1170) {
-                int k = (x - 58) / 112; if (k >= 0 && k < 10) { telex_type(g_search_q, sizeof(g_search_q), "qwertyuiop"[k], g_telex_on, g_kb_shift); g_kb_shift = false; }
+                int k = (x - 58) / 112; if (k >= 0 && k < 10) { telex_type(g_search_q, sizeof(g_search_q), "qwertyuiop"[k], g_telex_on, g_kb_shift); g_kb_shift = false; reset_search_results(); }
             } else if (y >= 1180 && y <= 1290) {
-                int k = (x - 114) / 112; if (k >= 0 && k < 9) { telex_type(g_search_q, sizeof(g_search_q), "asdfghjkl"[k], g_telex_on, g_kb_shift); g_kb_shift = false; }
+                int k = (x - 114) / 112; if (k >= 0 && k < 9) { telex_type(g_search_q, sizeof(g_search_q), "asdfghjkl"[k], g_telex_on, g_kb_shift); g_kb_shift = false; reset_search_results(); }
             } else if (y >= 1300 && y <= 1410) {
                 if (x < 184) g_kb_shift = !g_kb_shift;
-                else if (x >= 870) utf8_pop(g_search_q);
-                else { int k = (x - 192) / 96; if (k >= 0 && k < 7) { telex_type(g_search_q, sizeof(g_search_q), "zxcvbnm"[k], g_telex_on, g_kb_shift); g_kb_shift = false; } }
+                else if (x >= 870) { utf8_pop(g_search_q); reset_search_results(); }
+                else { int k = (x - 192) / 96; if (k >= 0 && k < 7) { telex_type(g_search_q, sizeof(g_search_q), "zxcvbnm"[k], g_telex_on, g_kb_shift); g_kb_shift = false; reset_search_results(); } }
             } else if (y >= 1420 && y <= 1530) {
-                if (x < 620) telex_type(g_search_q, sizeof(g_search_q), ' ', g_telex_on, false);
-                else if (x < 890) { g_search_q[0] = '\0'; g_hit_n = 0; }
-                else if (g_search_scope == 1) search_inside_book();
+                if (x < 620) { telex_type(g_search_q, sizeof(g_search_q), ' ', g_telex_on, false); reset_search_results(); }
+                else if (x < 890) { g_search_q[0] = '\0'; reset_search_results(); }
+                else if (g_search_scope == 1) {
+                    search_inside_book();
+                    g_search_page = 0;
+                    g_search_render_ts = time(NULL);
+                }
             }
         } else if (g_view == VIEW_LIBRARY) {
             if (y >= 1450 && y <= 1535) {
                 int tot_p = (g_book_count + 8) / 9;
-                if (x < 320 && g_lib_page > 0) g_lib_page--; else if (x > 920 && g_lib_page + 1 < tot_p) g_lib_page++;
-            } else if (y >= 320 && y <= 1440) {
+                if (hit((HitBox){72, 1456, 292, 1530}, x, y) && g_lib_page > 0) g_lib_page--;
+                else if (hit((HitBox){944, 1456, 1164, 1530}, x, y) && g_lib_page + 1 < tot_p) g_lib_page++;
+            } else if (y >= 320 && y < 1436) {
                 int idx = g_lib_page * 9 + (y - 320) / 124;
-                if (idx >= 0 && idx < g_book_count) { open_book_idx(idx, 0); enter_reader(); flash = true; }
+                if (idx >= 0 && idx < g_book_count) { open_book_idx(idx, -1); enter_reader(); flash = true; }
             }
         } else if (g_view == VIEW_READER) {
             if (g_toc_open) {
                 if (y >= 120 && y <= 200) {
-                    if (x < 480) g_toc_tab = 0; else if (x < 910) g_toc_tab = 1; else { g_toc_open = false; flash = true; }
+                    if (x >= 72 && x <= 472) g_toc_tab = 0;
+                    else if (x >= 496 && x <= 896) g_toc_tab = 1;
+                    else if (x >= 964 && x <= 1164) { g_toc_open = false; flash = true; }
                 } else if (g_toc_tab == 0) {
                     if (y >= 1450 && y <= 1535) {
                         int tot_p = (g_toc_n + 8) / 9;
-                        if (x < 320 && g_toc_page > 0) g_toc_page--; else if (x > 920 && g_toc_page + 1 < tot_p) g_toc_page++;
-                    } else if (y >= 236 && y <= 1370) {
+                        if (hit((HitBox){72, 1456, 292, 1530}, x, y) && g_toc_page > 0) g_toc_page--;
+                        else if (hit((HitBox){944, 1456, 1164, 1530}, x, y) && g_toc_page + 1 < tot_p) g_toc_page++;
+                    } else if (y >= 236 && y < 1370) {
                         int idx = g_toc_page * 9 + (y - 236) / 126;
-                        if (idx >= 0 && idx < g_toc_n) { g_cur_page = g_tocs[idx].page; g_toc_open = false; flash = true; stats_save(); }
+                        if (idx >= 0 && idx < g_toc_n && idx / 9 == g_toc_page) { g_cur_page = g_tocs[idx].page; g_toc_open = false; flash = true; stats_save(); }
                     }
-                } else if (y >= 236 && y <= 1370) {
-                    int slot = (y - 236) / 126, sh = 0;
+                } else if (y >= 1450 && y <= 1535) {
+                    int matched = 0;
+                    for (int i = 0; i < g_bm_n; i++)
+                        if (g_book_count == 0 || strcmp(g_bms[i].path, g_books[g_cur_book].path) == 0) matched++;
+                    int tot_p = (matched + 8) / 9;
+                    if (hit((HitBox){72, 1456, 292, 1530}, x, y) && g_bm_page > 0) g_bm_page--;
+                    else if (hit((HitBox){944, 1456, 1164, 1530}, x, y) && g_bm_page + 1 < tot_p) g_bm_page++;
+                } else if (y >= 236 && y < 1370) {
+                    int slot = (y - 236) / 126, sh = 0, target = g_bm_page * 9 + slot;
                     for (int i = g_bm_n - 1; i >= 0; i--) {
                         if (g_book_count > 0 && strcmp(g_bms[i].path, g_books[g_cur_book].path) != 0) continue;
-                        if (sh == slot) { g_cur_page = g_bms[i].page; g_toc_open = false; flash = true; stats_save(); break; }
+                        if (sh == target && slot < 9) { g_cur_page = g_bms[i].page; g_toc_open = false; flash = true; stats_save(); break; }
                         sh++;
                     }
                 }
@@ -289,10 +459,11 @@ int main(void) {
                 if (y >= 130 && y <= 220 && x >= (int)g_sw - 300) g_playlist_open = false;
                 else if (y >= 1450 && y <= 1535) {
                     int tot_p = (g_track_count + 8) / 9;
-                    if (x < 320 && g_music_page > 0) g_music_page--; else if (x > 920 && g_music_page + 1 < tot_p) g_music_page++;
-                } else if (y >= 266 && y <= 1400) {
+                    if (hit((HitBox){72, 1456, 292, 1530}, x, y) && g_music_page > 0) g_music_page--;
+                    else if (hit((HitBox){944, 1456, 1164, 1530}, x, y) && g_music_page + 1 < tot_p) g_music_page++;
+                } else if (y >= 266 && y < 1382) {
                     int idx = g_music_page * 9 + (y - 266) / 124;
-                    if (idx >= 0 && idx < g_track_count) {
+                    if (idx >= 0 && idx < g_track_count && idx / 9 == g_music_page) {
                         if (x >= (int)g_sw - 170) { g_tracks[idx].fav = !g_tracks[idx].fav; save_favs(); }
                         else { audio_play_idx(idx); g_playlist_open = false; }
                     }
@@ -316,9 +487,12 @@ int main(void) {
                 if (x < 618) start_bt_async(1, NULL); else { audio_stop(); start_bt_async(0, NULL); }
             } else if (y >= 524 && y <= 1350) {
                 int idx = (y - 524) / 136;
-                if (idx >= 0 && idx < g_bt_count) start_bt_async(2, g_bt_devs[idx].mac);
+                BTDev devices[MAX_BT_DEVS];
+                int count = bt_get_snapshot(devices, MAX_BT_DEVS, NULL, NULL);
+                if (idx >= 0 && idx < count && idx < 6) start_bt_async(2, devices[idx].mac);
             }
         }
+        if (g_view == VIEW_READER) g_reader_ui_ts = time(NULL);
         render_ui(flash);
     }
 
