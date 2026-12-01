@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "fbink.h"
 
-#define ZENOS_VER "7.0"
+#define ZENOS_VER "7.1"
 #define SW_PW5 1236
 #define SH_PW5 1648
 #define MAX_BOOKS 256
@@ -39,7 +39,7 @@ typedef struct { char path[256], book[96]; int page; } BMItem;
 typedef struct { char path[256]; int page; } BookPos;
 typedef struct { int year; char path[256]; } DoneBook;
 
-/* --- Biến toàn cục --- */
+/* --- Biến toàn cục (định nghĩa trong main.c & zenos_ui.c) --- */
 extern int g_fbfd;
 extern uint32_t g_sw, g_sh;
 extern FBInkOTConfig g_ot_serif, g_ot_sans;
@@ -56,8 +56,7 @@ extern int g_book_count, g_page_count, g_cur_book, g_cur_page;
 extern uint8_t *g_cover_buf;
 extern int g_cover_w, g_cover_h, g_last_ox, g_last_oy;
 extern TocItem g_tocs[MAX_TOC];
-extern int g_toc_n;
-extern int g_layout_ver, g_hl_ver;
+extern int g_toc_n, g_layout_ver, g_hl_ver;
 
 extern char g_search_q[96];
 extern bool g_telex_on, g_kb_shift;
@@ -79,7 +78,7 @@ extern int g_bm_n;
 extern int g_year_goal, g_day_goal, g_font_pt10, g_font_family, g_margin_pt, g_line_h10;
 extern bool g_stats_dirty;
 
-/* --- gfx.c --- */
+/* --- zenos_sys.c: Đồ họa RAM, Hệ thống, Telex, Thống kê, Audio & BT --- */
 void gfx_init(void);
 void gfx_cleanup(void);
 void gfx_clear(uint8_t gray);
@@ -118,7 +117,6 @@ void utf8_trunc(const char *src, char *dst, size_t dst_sz, int max_chars);
 void draw_pager(int cur_p, int tot_items, int per_page, uint8_t fg, uint8_t border, uint8_t card_bg);
 bool hit(HitBox b, int x, int y);
 
-/* --- features.c --- */
 bool is_valid_mac(const char *s);
 void exec_lipc_safe(const char *a1, const char *a2, const char *a3, const char *a4);
 int  get_lipc_int(const char *svc, const char *prop, int def_val);
@@ -153,7 +151,6 @@ void utf8_pop(char *s);
 void telex_type(char *buf, size_t max_sz, char raw_ch, bool telex_on, bool upper);
 void features_cleanup(void);
 
-/* --- audio_bt.c --- */
 void load_tracks(void);
 void save_favs(void);
 void audio_play_idx(int idx);
@@ -163,19 +160,15 @@ void refresh_bt_info(void);
 void start_bt_async(int mode, const char *mac);
 void bt_get_snapshot(BTDev *out_devs, int *out_cnt, bool *out_conn, bool *out_busy);
 
-/* --- reader.c --- */
+/* --- zenos_ui.c: Trình đọc MuPDF + Giao diện --- */
 void reader_init(void);
 void reader_cleanup(void);
-bool reader_has_doc(void);
 void load_books(void);
 void open_book_idx(int idx, int resume_page);
 void apply_mupdf_layout(bool preserve_pos);
-const uint8_t *reader_get_page_cached(int pnum, int max_w, int max_h, int *out_w, int *out_h, bool invert);
 void reader_prerender_next(int pnum, int max_w, int max_h, bool invert);
 void do_highlight_drag(int sx, int sy, int ex, int ey);
 void search_inside_book(void);
-
-/* --- ui_views.c --- */
 void render_ui(bool full_flash);
 
 #endif
