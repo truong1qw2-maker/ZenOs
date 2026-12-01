@@ -4,13 +4,95 @@
 #include <string.h>
 #include "zenos.h"
 
+#define MAX_TEXT_CMDS 160
+
+typedef struct {
+    bool active, serif;
+    float pt;
+    int top, left, right;
+    uint8_t fg;
+    char txt[192];
+} TextCmd;
+
+static uint8_t *g_canvas = NULL;
+static TextCmd g_tcmds[MAX_TEXT_CMDS];
+static int g_tcmd_n = 0;
+
+void gfx_init(void) {
+    if (!g_canvas) g_canvas = malloc((size_t)g_sw * g_sh);
+    g_tcmd_n = 0;
+}
+
+void gfx_cleanup(void) {
+    free(g_canvas); g_canvas = NULL;
+}
+
+void gfx_clear(uint8_t gray) {
+    if (g_canvas) memset(g_canvas, gray, (size_t)g_sw * g_sh);
+    g_tcmd_n = 0;
+}
+
+void gfx_blit_raw(const uint8_t *src, int w, int h, int ox, int oy) {
+    if (!g_canvas || !src || w <= 0 || h <= 0) return;
+    for (int r = 0; r < h; r++) {
+        int dy = oy + r;
+        if (dy < 0 || dy >= (int)g_sh) continue;
+        int sx = 0, dx = ox, cw = w;
+        if (dx < 0) { sx = -dx; cw += dx; dx = 0; }
+        if (dx + cw > (int)g_sw) cw = (int)g_sw - dx;
+        if (cw > 0) memcpy(g_canvas + (size_t)dy * g_sw + dx, src + (size_t)r * w + sx, (size_t)cw);
+    }
+}
+
+void gfx_clear_text_region(int x0, int y0, int x1, int y1) {
+    for (int i = 0; i < g_tcmd_n; i++) {
+        if (!g_tcmds[i].active) continue;
+        if (g_tcmds[i].top >= y0 && g_tcmds[i].top <= y1 && g_tcmds[i].left >= x0 && g_tcmds[i].left <= x1) {
+            g_tcmds[i].active = false;
+        }
+    }
+}
+
+static void render_one_text(const TextCmd *tc) {
+    FBInkConfig c = {0}; c.no_refresh = true;
+    if (tc->fg >= 0xE0) {
+        c.is_overlay = true;
+    } else if (tc->fg >= 0xA0) {
+        c.is_bgless = true;
+        fbink_set_bg_pen_gray(0x00, false, false);
+        fbink_set_fg_pen_gray(tc->fg, false, false);
+    } else {
+        c.is_bgless = true;
+        fbink_set_bg_pen_gray(0xFF, false, false);
+        fbink_set_fg_pen_gray(tc->fg, false, false);
+    }
+    FBInkOTConfig ot = tc->serif ? g_ot_serif : g_ot_sans;
+    if ((tc->serif && g_has_serif) || (!tc->serif && g_has_sans)) {
+        ot.size_pt = tc->pt; ot.margins.top = (short)tc->top; ot.margins.left = (short)tc->left; ot.margins.right = (short)tc->right;
+        fbink_print_ot(g_fbfd, tc->txt, &ot, &c, NULL);
+    } else {
+        fbink_print(g_fbfd, tc->txt, &c);
+    }
+}
+
+void gfx_flush_and_refresh(bool full_flash) {
+    if (g_canvas) {
+        FBInkConfig rc = {0}; rc.no_refresh = true; rc.ignore_alpha = true;
+        fbink_print_raw_data(g_fbfd, g_canvas, (int)g_sw, (int)g_sh, (size_t)g_sw * g_sh, 0, 0, &rc);
+    }
+    for (int i = 0; i < g_tcmd_n; i++) {
+        if (g_tcmds[i].active) render_one_text(&g_tcmds[i]);
+    }
+    FBInkConfig ref_cfg = {0}; ref_cfg.is_flashing = full_flash;
+    fbink_refresh(g_fbfd, 0, 0, g_sw, g_sh, &ref_cfg);
+}
+
 void draw_rect(int x, int y, int w, int h, uint8_t gray) {
+    if (!g_canvas) return;
     if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
     if (x + w > (int)g_sw) w = (int)g_sw - x; if (y + h > (int)g_sh) h = (int)g_sh - y;
     if (w <= 0 || h <= 0) return;
-    FBInkConfig c = {0}; c.no_refresh = true;
-    FBInkRect r = { (uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h };
-    fbink_fill_rect_rgba(g_fbfd, &c, &r, false, gray, gray, gray, 0xFF);
+    for (int r = 0; r < h; r++) memset(g_canvas + (size_t)(y + r) * g_sw + x, gray, (size_t)w);
 }
 
 void draw_round_rect(int x, int y, int w, int h, int r, uint8_t gray) {
@@ -115,8 +197,7 @@ void icon_music_note(int cx, int cy, int sc, uint8_t c, uint8_t bg) {
     draw_line(cx + dx1 + r - 2, cy + ty, cx + dx2 + r - 2, cy + ty - 7, 5, c);
 }
 void icon_search(int cx, int cy, uint8_t c, uint8_t bg) {
-    draw_ring(cx - 8, cy - 8, 28, 5, c); draw_circle(cx - 8, cy - 8, 23, bg);
-    draw_line(cx + 12, cy + 12, cx + 34, cy + 34, 6, c);
+    draw_ring(cx - 8, cy - 8, 28, 5, c); draw_circle(cx - 8, cy - 8, 23, bg); draw_line(cx + 12, cy + 12, cx + 34, cy + 34, 6, c);
 }
 void icon_chart(int cx, int cy, uint8_t c) {
     draw_line(cx - 34, cy - 32, cx - 34, cy + 32, 4, c); draw_line(cx - 34, cy + 32, cx + 34, cy + 32, 4, c);
@@ -172,29 +253,26 @@ void icon_chevron(int cx, int cy, bool right, uint8_t c) {
 void icon_minus(int cx, int cy, uint8_t c) { draw_rect(cx - 13, cy - 2, 26, 4, c); }
 void icon_plus(int cx, int cy, uint8_t c) { draw_rect(cx - 13, cy - 2, 26, 4, c); draw_rect(cx - 2, cy - 13, 4, 26, c); }
 
-int draw_text(bool serif, float pt, int top, int left, int right, uint8_t fg_gray, const char *txt) {
-    FBInkConfig c = {0}; c.no_refresh = true;
-    if (fg_gray >= 0xC8) c.is_overlay = true;
-    else { c.is_bgless = true; fbink_set_fg_pen_gray(fg_gray, false, false); }
-    FBInkOTConfig ot = serif ? g_ot_serif : g_ot_sans;
-    if ((serif && g_has_serif) || (!serif && g_has_sans)) {
-        ot.size_pt = pt; ot.margins.top = (short)top; ot.margins.left = (short)left; ot.margins.right = (short)right;
-        FBInkOTFit fit = {0};
-        fbink_print_ot(g_fbfd, txt, &ot, &c, &fit);
-        return top + (fit.bbox.height > 0 ? (int)fit.bbox.height : 50);
-    }
-    fbink_print(g_fbfd, txt, &c);
-    return top + 50;
+void draw_text(bool serif, float pt, int top, int left, int right, uint8_t fg_gray, const char *txt) {
+    if (!txt || g_tcmd_n >= MAX_TEXT_CMDS) return;
+    TextCmd *tc = &g_tcmds[g_tcmd_n++];
+    tc->active = true; tc->serif = serif; tc->pt = pt;
+    tc->top = top; tc->left = left; tc->right = right; tc->fg = fg_gray;
+    snprintf(tc->txt, sizeof(tc->txt), "%s", txt);
 }
 
 void utf8_trunc(const char *src, char *dst, size_t dst_sz, int max_chars) {
+    if (!src || !dst || dst_sz == 0) return;
     size_t i = 0, o = 0; int chars = 0;
     while (src[i] && chars < max_chars && o + 5 < dst_sz) {
         unsigned char c = (unsigned char)src[i];
         size_t cl = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
         if (o + cl >= dst_sz) break;
-        for (size_t k = 0; k < cl && src[i + k]; k++) dst[o++] = src[i + k];
-        i += cl; chars++;
+        size_t k = 0;
+        for (; k < cl && src[i + k]; k++) dst[o++] = src[i + k];
+        i += k;
+        if (k < cl) break;
+        chars++;
     }
     if (src[i] && o + 4 < dst_sz) { dst[o++] = '.'; dst[o++] = '.'; dst[o++] = '.'; }
     dst[o] = '\0';
