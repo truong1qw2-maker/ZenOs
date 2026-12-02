@@ -1,4 +1,4 @@
-name: Build ZenOS PW5 v7
+name: Build ZenOS PW5 v5.5
 
 on:
   push:
@@ -45,17 +45,17 @@ jobs:
             USE_SYSTEM_LIBS=no USE_TESSERACT=no \
             XCFLAGS="-O2 -ffp-contract=off" libs
 
-      - name: Build FBInk va ZenOS v7
+      - name: Build FBInk va ZenOS v6
         run: |
           git clone --recursive https://github.com/NiLuJe/FBInk.git
           make -C FBInk staticlib KINDLE=1 CROSS_TC=arm-kindlehf-linux-gnueabihf
           curl -fL https://raw.githubusercontent.com/mackron/miniaudio/master/miniaudio.h -o miniaudio.h
-          arm-kindlehf-linux-gnueabihf-gcc -O2 -Wall -Wextra -I./FBInk -I./mupdf/include -I. -c main.c gfx.c features.c audio_bt.c reader.c ui_views.c
+          arm-kindlehf-linux-gnueabihf-gcc -O2 -I./FBInk -I./mupdf/include -I. -c main.c gfx.c features.c audio_bt.c reader.c ui_views.c
           arm-kindlehf-linux-gnueabihf-g++ -O2 main.o gfx.o features.o audio_bt.o reader.o ui_views.o ./FBInk/Release/libfbink.a ./mupdf/build/release/libmupdf.a ./mupdf/build/release/libmupdf-third.a -lm -lpthread -ldl -static-libstdc++ -static-libgcc -o my_ui
 
       - name: Dong goi cho Kindle PW5
         run: |
-          mkdir -p dist/my_os dist/documents dist/books dist/music dist/extensions/MyOS
+          mkdir -p dist/my_os dist/documents dist/books dist/music
           cp my_ui dist/my_os/
           curl -fL https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/main/fonts/ttf/Lora-Regular.ttf -o dist/my_os/Lora-Regular.ttf
           curl -fL https://raw.githubusercontent.com/googlefonts/roboto/main/src/hinted/Roboto-Regular.ttf -o dist/my_os/Roboto-Regular.ttf
@@ -76,17 +76,13 @@ jobs:
           im.save("dist/my_os/zenos_cover.jpg", quality=92)
           PY
 
-          printf 'Chào mừng bạn đến với ZenOS v7!\n\n- Bấm Aa khi đọc sách để chỉnh cỡ chữ, phông chữ, lề, giãn dòng, mở mục lục và ghim trang.\n- Bấm HL khi đọc để tô Highlight (kéo ngón tay qua câu, chạm nhẹ vẫn lật trang).\n- Vuốt thanh ngang đáy lên để về Trang chủ.\n' > dist/books/Huong_Dan_ZenOS.txt
+          printf 'Chào mừng bạn đến với ZenOS v5.5!\n\n- Bấm Aa khi đọc sách để chỉnh cỡ chữ, phông chữ, lề, giãn dòng, mở mục lục và ghim trang.\n- Bấm HL khi đọc để tô Highlight (kéo ngón tay qua câu, chạm nhẹ vẫn lật trang).\n- Vuốt thanh ngang đáy lên để về Trang chủ.\n' > dist/books/Huong_Dan_ZenOS.txt
 
           printf '#!/bin/sh\nsqlite3 /var/local/cc.db "UPDATE \047Entries\047 SET p_thumbnail = \047/mnt/us/my_os/zenos_cover.jpg\047 WHERE p_location = \047/mnt/us/documents/MyOS.sh\047;" 2>/dev/null\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\nZENOS_FAST=1 /var/tmp/my_ui >/mnt/us/my_os/zenos.log 2>&1\n' > dist/documents/MyOS.sh
 
-          printf '#!/bin/sh\ntrap "" TERM\nstop lab126_gui >/dev/null 2>&1\nusleep 400000\ntrap - TERM\nsqlite3 /var/local/cc.db "UPDATE \047Entries\047 SET p_thumbnail = \047/mnt/us/my_os/zenos_cover.jpg\047 WHERE p_location = \047/mnt/us/documents/MyOS_FullRAM.sh\047;" 2>/dev/null\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\n/var/tmp/my_ui >/mnt/us/my_os/zenos.log 2>&1\ncd / && start lab126_gui >/dev/null 2>&1\n' > dist/documents/MyOS_FullRAM.sh
-
-          cp config.xml menu.json dist/extensions/MyOS/
-          cp dist/documents/MyOS.sh dist/extensions/MyOS/MyOS.sh
-          chmod +x dist/documents/MyOS.sh dist/documents/MyOS_FullRAM.sh dist/extensions/MyOS/MyOS.sh
+          printf '#!/bin/sh\ntrap "" TERM\nstop lab126_gui >/dev/null 2>&1\nusleep 400000\ntrap - TERM\nsqlite3 /var/local/cc.db "UPDATE \047Entries\047 SET p_thumbnail = \047/mnt/us/my_os/zenos_cover.jpg\047 WHERE p_location = \047/mnt/us/documents/MyOS.sh\047;" 2>/dev/null\ncp /mnt/us/my_os/my_ui /var/tmp/my_ui\nchmod +x /var/tmp/my_ui\n/var/tmp/my_ui >/mnt/us/my_os/zenos.log 2>&1\ncd / && start lab126_gui >/dev/null 2>&1\n' > dist/documents/MyOS_FullRAM.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Kindle-PW5-ZenOS-v7
+          name: Kindle-PW5-ZenOS
           path: dist/
