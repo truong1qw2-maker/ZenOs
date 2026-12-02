@@ -14,11 +14,8 @@ int g_day_n = 0;
 static int g_day_cap = 0;
 static RecMonth g_rec_m[MAX_REC_M];
 static int g_rec_mn = 0;
-
-static DoneBook *g_done_books = NULL;
-static int g_done_n = 0, g_done_cap = 0;
-static BookPos *g_book_pos = NULL;
-static int g_pos_n = 0, g_pos_cap = 0;
+static char g_done_books[MAX_DONE_B][256];
+int g_done_n = 0;
 
 HLItem *g_hls = NULL;
 int g_hl_n = 0;
@@ -29,7 +26,6 @@ static int g_bm_cap = 0;
 
 int g_year_goal = 12, g_day_goal = 30;
 int g_font_pt10 = 105, g_font_family = 0, g_margin_pt = 10, g_line_h10 = 15;
-bool g_stats_dirty = false;
 
 bool is_valid_mac(const char *s) {
     if (!s || strlen(s) != 17) return false;
@@ -61,7 +57,9 @@ int get_lipc_int(const char *svc, const char *prop, int def_val) {
 }
 
 int read_battery_fast(void) {
-    static int cached = -1; static time_t last_ts = 0; static char bat_path[128] = "";
+    static int cached = -1;
+    static time_t last_ts = 0;
+    static char bat_path[128] = "";
     time_t now = time(NULL);
     if (cached >= 0 && (now - last_ts) < 60) return cached;
     last_ts = now;
@@ -92,11 +90,12 @@ int read_battery_fast(void) {
 int days_in_month(int y, int m) {
     static const int dm[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
     if (m < 1 || m > 12) return 30;
-    return (m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))) ? 29 : dm[m - 1];
+    bool leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+    return (m == 2 && leap) ? 29 : dm[m - 1];
 }
 void today_ymd(int *y, int *m, int *d) {
     time_t t = time(NULL); struct tm *tm = localtime(&t);
-    *y = tm ? (tm->tm_year + 1900) : 2026; *m = tm ? (tm->tm_mon + 1) : 12; *d = tm ? tm->tm_mday : 1;
+    *y = tm ? (tm->tm_year + 1900) : 2026; *m = tm ? (tm->tm_mon + 1) : 11; *d = tm ? tm->tm_mday : 30;
 }
 int ymd_to_days(int y, int m, int d) {
     struct tm t = {0}; t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d; t.tm_hour = 12;
@@ -108,14 +107,18 @@ void days_to_ymd(int day_num, int *y, int *m, int *d) {
 }
 
 DayRec *find_or_add_day(int y, int m, int d, bool create) {
-    for (int i = 0; i < g_day_n; i++) if (g_days[i].y == y && g_days[i].m == m && g_days[i].d == d) return &g_days[i];
+    for (int i = 0; i < g_day_n; i++)
+        if (g_days[i].y == y && g_days[i].m == m && g_days[i].d == d) return &g_days[i];
     if (!create) return NULL;
     if (g_day_n >= g_day_cap) {
         int nc = (g_day_cap == 0) ? 128 : g_day_cap * 2;
         DayRec *nb = realloc(g_days, (size_t)nc * sizeof(DayRec));
-        if (!nb) return NULL; g_days = nb; g_day_cap = nc;
+        if (!nb) return NULL;
+        g_days = nb; g_day_cap = nc;
     }
-    DayRec *r = &g_days[g_day_n++]; memset(r, 0, sizeof(*r)); r->y = y; r->m = m; r->d = d; return r;
+    DayRec *r = &g_days[g_day_n++];
+    memset(r, 0, sizeof(*r)); r->y = y; r->m = m; r->d = d;
+    return r;
 }
 
 bool is_day_ok(int y, int m, int d, bool *out_rec) {
@@ -132,45 +135,21 @@ static void inc_rec_used(int y, int m) {
     if (g_rec_mn < MAX_REC_M) g_rec_m[g_rec_mn++] = (RecMonth){y, m, 1};
 }
 
-void set_book_pos(const char *path, int page) {
-    if (!path || !path[0]) return;
-    for (int i = 0; i < g_pos_n; i++) {
-        if (strcmp(g_book_pos[i].path, path) == 0) { g_book_pos[i].page = page; g_stats_dirty = true; return; }
-    }
-    if (g_pos_n >= g_pos_cap) {
-        int nc = (g_pos_cap == 0) ? 32 : g_pos_cap * 2;
-        BookPos *nb = realloc(g_book_pos, (size_t)nc * sizeof(BookPos));
-        if (!nb) return; g_book_pos = nb; g_pos_cap = nc;
-    }
-    snprintf(g_book_pos[g_pos_n].path, 256, "%s", path);
-    g_book_pos[g_pos_n].page = page; g_pos_n++; g_stats_dirty = true;
-}
-
-int get_book_pos(const char *path) {
-    if (!path) return 0;
-    for (int i = 0; i < g_pos_n; i++) if (strcmp(g_book_pos[i].path, path) == 0) return g_book_pos[i].page;
-    return 0;
-}
-
 void stats_save(void) {
     FILE *fp = fopen("/mnt/us/my_os/stats.txt", "w"); if (!fp) return;
     fprintf(fp, "CFG|%d|%d|%d|%d|%d|%d|%d|%d|%d\n", g_cur_book, g_cur_page, g_dark_mode ? 1 : 0,
             g_year_goal, g_day_goal, g_font_pt10, g_font_family, g_margin_pt, g_line_h10);
     for (int i = 0; i < g_rec_mn; i++) fprintf(fp, "REC|%d-%02d|%d\n", g_rec_m[i].y, g_rec_m[i].m, g_rec_m[i].used);
-    for (int i = 0; i < g_done_n; i++) fprintf(fp, "DONE|%d|%s\n", g_done_books[i].year, g_done_books[i].path);
-    for (int i = 0; i < g_pos_n; i++)  fprintf(fp, "POS|%d|%s\n", g_book_pos[i].page, g_book_pos[i].path);
+    for (int i = 0; i < g_done_n; i++) fprintf(fp, "DONE|%s\n", g_done_books[i]);
     for (int i = 0; i < g_day_n; i++)
         fprintf(fp, "DAY|%d-%02d-%02d|%d|%d|%d|%d\n", g_days[i].y, g_days[i].m, g_days[i].d,
                 g_days[i].pages, g_days[i].secs, g_days[i].active ? 1 : 0, g_days[i].recovered ? 1 : 0);
     fclose(fp);
-    g_stats_dirty = false;
 }
-
-void stats_flush_if_dirty(void) { if (g_stats_dirty) stats_save(); }
 
 void stats_load(int *ob, int *op) {
     FILE *fp = fopen("/mnt/us/my_os/stats.txt", "r"); if (!fp) return;
-    char line[512]; int ty, tm, td; today_ymd(&ty, &tm, &td);
+    char line[512];
     while (fgets(line, sizeof(line), fp)) {
         line[strcspn(line, "\r\n")] = '\0';
         if (strncmp(line, "CFG|", 4) == 0) {
@@ -183,18 +162,8 @@ void stats_load(int *ob, int *op) {
             if (g_line_h10 < 11 || g_line_h10 > 22) g_line_h10 = 15;
         } else if (strncmp(line, "REC|", 4) == 0 && g_rec_mn < MAX_REC_M) {
             int y, m, u; if (sscanf(line + 4, "%d-%d|%d", &y, &m, &u) == 3) g_rec_m[g_rec_mn++] = (RecMonth){y, m, u};
-        } else if (strncmp(line, "DONE|", 5) == 0) {
-            int yr = ty; char *p = line + 5; char *sep = strchr(p, '|');
-            if (sep) { *sep = '\0'; yr = atoi(p); p = sep + 1; }
-            if (g_done_n >= g_done_cap) {
-                int nc = (g_done_cap == 0) ? 32 : g_done_cap * 2;
-                DoneBook *nb = realloc(g_done_books, (size_t)nc * sizeof(DoneBook));
-                if (nb) { g_done_books = nb; g_done_cap = nc; }
-            }
-            if (g_done_n < g_done_cap) { g_done_books[g_done_n].year = yr; snprintf(g_done_books[g_done_n].path, 256, "%s", p); g_done_n++; }
-        } else if (strncmp(line, "POS|", 4) == 0) {
-            char *sep = strchr(line + 4, '|');
-            if (sep) { *sep = '\0'; set_book_pos(sep + 1, atoi(line + 4)); }
+        } else if (strncmp(line, "DONE|", 5) == 0 && g_done_n < MAX_DONE_B) {
+            snprintf(g_done_books[g_done_n++], 256, "%s", line + 5);
         } else if (strncmp(line, "DAY|", 4) == 0) {
             int y, m, d, pg, sc, ac, rc;
             if (sscanf(line + 4, "%d-%d-%d|%d|%d|%d|%d", &y, &m, &d, &pg, &sc, &ac, &rc) == 7) {
@@ -204,46 +173,25 @@ void stats_load(int *ob, int *op) {
         }
     }
     fclose(fp);
-    g_stats_dirty = false;
 }
 
-bool is_book_done(const char *path, int year) {
-    for (int i = 0; i < g_done_n; i++) if (g_done_books[i].year == year && strcmp(g_done_books[i].path, path) == 0) return true;
+bool is_book_done(const char *path) {
+    for (int i = 0; i < g_done_n; i++) if (strcmp(g_done_books[i], path) == 0) return true;
     return false;
 }
-void toggle_book_done(const char *path, int year) {
-    for (int i = 0; i < g_done_n; i++) {
-        if (g_done_books[i].year == year && strcmp(g_done_books[i].path, path) == 0) {
-            for (int k = i; k + 1 < g_done_n; k++) g_done_books[k] = g_done_books[k + 1];
-            g_done_n--; stats_save(); return;
-        }
-    }
-    if (g_done_n >= g_done_cap) {
-        int nc = (g_done_cap == 0) ? 32 : g_done_cap * 2;
-        DoneBook *nb = realloc(g_done_books, (size_t)nc * sizeof(DoneBook));
-        if (!nb) return; g_done_books = nb; g_done_cap = nc;
-    }
-    g_done_books[g_done_n].year = year; snprintf(g_done_books[g_done_n].path, 256, "%s", path);
-    g_done_n++; stats_save();
+void mark_book_done(const char *path) {
+    if (is_book_done(path) || g_done_n >= MAX_DONE_B) return;
+    snprintf(g_done_books[g_done_n++], 256, "%s", path); stats_save();
 }
-int count_done_in_year(int year) {
-    int c = 0; for (int i = 0; i < g_done_n; i++) if (g_done_books[i].year == year) c++; return c;
-}
-
 void stats_record_open(void) {
     int y, m, d; today_ymd(&y, &m, &d);
     DayRec *r = find_or_add_day(y, m, d, true);
-    if (r && !r->active) { r->active = true; g_stats_dirty = true; }
+    if (r && !r->active) { r->active = true; stats_save(); }
 }
 void stats_add_read(int add_pages, int add_secs) {
     int y, m, d; today_ymd(&y, &m, &d);
     DayRec *r = find_or_add_day(y, m, d, true);
-    if (r) {
-        r->active = true; r->pages += add_pages;
-        if (add_secs > 300) add_secs = 300;
-        if (add_secs > 0) r->secs += add_secs;
-        g_stats_dirty = true;
-    }
+    if (r) { r->active = true; r->pages += add_pages; if (add_secs > 0 && add_secs < 300) r->secs += add_secs; stats_save(); }
 }
 int stats_calc_streak(void) {
     int y, m, d; today_ymd(&y, &m, &d);
@@ -276,71 +224,43 @@ bool stats_recover_now(void) {
     r->recovered = true; inc_rec_used(ty, tm); stats_save(); return true;
 }
 
-static void hl_save(void) {
-    FILE *fp = fopen("/mnt/us/my_os/highlights.txt", "w"); if (!fp) return;
-    for (int i = 0; i < g_hl_n; i++) {
-        HLItem *h = &g_hls[i];
-        fprintf(fp, "%s|%s|%d|%d,%d,%d,%d|%d|", h->path, h->book, h->page,
-                h->font_pt10, h->font_family, h->margin_pt, h->line_h10, h->nrects);
-        for (int q = 0; q < h->nrects; q++)
-            fprintf(fp, "%.1f,%.1f,%.1f,%.1f%s", h->rects[q].x0, h->rects[q].y0, h->rects[q].x1, h->rects[q].y1,
-                    (q + 1 < h->nrects) ? ";" : "");
-        fprintf(fp, "|%s\n", h->text);
-    }
-    fclose(fp);
-}
-
 void hl_load(void) {
     g_hl_n = 0; FILE *fp = fopen("/mnt/us/my_os/highlights.txt", "r"); if (!fp) return;
-    char line[1024];
+    char line[600];
     while (fgets(line, sizeof(line), fp)) {
         line[strcspn(line, "\r\n")] = '\0';
         char *p1 = strchr(line, '|'); if (!p1) continue; *p1++ = '\0';
         char *p2 = strchr(p1, '|');   if (!p2) continue; *p2++ = '\0';
         char *p3 = strchr(p2, '|');   if (!p3) continue; *p3++ = '\0';
         char *p4 = strchr(p3, '|');   if (!p4) continue; *p4++ = '\0';
-        char *p5 = strchr(p4, '|');   if (!p5) continue; *p5++ = '\0';
-        char *p6 = strchr(p5, '|');   if (!p6) continue; *p6++ = '\0';
         if (g_hl_n >= g_hl_cap) {
             int nc = (g_hl_cap == 0) ? 64 : g_hl_cap * 2;
             HLItem *nb = realloc(g_hls, (size_t)nc * sizeof(HLItem));
             if (!nb) break; g_hls = nb; g_hl_cap = nc;
         }
-        HLItem *h = &g_hls[g_hl_n++]; memset(h, 0, sizeof(*h));
+        HLItem *h = &g_hls[g_hl_n++];
         snprintf(h->path, sizeof(h->path), "%s", line); snprintf(h->book, sizeof(h->book), "%s", p1);
-        h->page = atoi(p2);
-        sscanf(p3, "%d,%d,%d,%d", &h->font_pt10, &h->font_family, &h->margin_pt, &h->line_h10);
-        int nr = atoi(p4); if (nr > MAX_HL_QUADS) nr = MAX_HL_QUADS;
-        char *cur = p5;
-        for (int q = 0; q < nr && cur && *cur; q++) {
-            sscanf(cur, "%f,%f,%f,%f", &h->rects[q].x0, &h->rects[q].y0, &h->rects[q].x1, &h->rects[q].y1);
-            h->nrects++; cur = strchr(cur, ';'); if (cur) cur++;
-        }
-        snprintf(h->text, sizeof(h->text), "%s", p6);
+        h->page = atoi(p2); sscanf(p3, "%f,%f,%f,%f", &h->x0, &h->y0, &h->x1, &h->y1);
+        snprintf(h->text, sizeof(h->text), "%s", p4);
     }
     fclose(fp);
 }
-
-void hl_add(const char *path, const char *book, int page, const HLRect *rects, int nrects, const char *txt) {
+void hl_add(const char *path, const char *book, int page, float x0, float y0, float x1, float y1, const char *txt) {
     if (g_hl_n >= g_hl_cap) {
         int nc = (g_hl_cap == 0) ? 64 : g_hl_cap * 2;
         HLItem *nb = realloc(g_hls, (size_t)nc * sizeof(HLItem));
         if (!nb) return; g_hls = nb; g_hl_cap = nc;
     }
-    HLItem *h = &g_hls[g_hl_n++]; memset(h, 0, sizeof(*h));
+    HLItem *h = &g_hls[g_hl_n++];
     snprintf(h->path, sizeof(h->path), "%s", path); snprintf(h->book, sizeof(h->book), "%s", book);
-    h->page = page; h->font_pt10 = g_font_pt10; h->font_family = g_font_family; h->margin_pt = g_margin_pt; h->line_h10 = g_line_h10;
-    h->nrects = (nrects > MAX_HL_QUADS) ? MAX_HL_QUADS : nrects;
-    for (int q = 0; q < h->nrects; q++) h->rects[q] = rects[q];
+    h->page = page; h->x0 = x0; h->y0 = y0; h->x1 = x1; h->y1 = y1;
     snprintf(h->text, sizeof(h->text), "%s", txt);
     for (char *p = h->text; *p; p++) if (*p == '\n' || *p == '\r' || *p == '|') *p = ' ';
-    g_hl_ver++; hl_save();
-}
-
-void hl_delete_idx(int idx) {
-    if (idx < 0 || idx >= g_hl_n) return;
-    for (int i = idx; i + 1 < g_hl_n; i++) g_hls[i] = g_hls[i + 1];
-    g_hl_n--; g_hl_ver++; hl_save();
+    FILE *fp = fopen("/mnt/us/my_os/highlights.txt", "w"); if (!fp) return;
+    for (int i = 0; i < g_hl_n; i++)
+        fprintf(fp, "%s|%s|%d|%.1f,%.1f,%.1f,%.1f|%s\n", g_hls[i].path, g_hls[i].book, g_hls[i].page,
+                g_hls[i].x0, g_hls[i].y0, g_hls[i].x1, g_hls[i].y1, g_hls[i].text);
+    fclose(fp);
 }
 
 static void bm_save(void) {
@@ -392,7 +312,7 @@ static const char *TELEX_LO[12][6] = {
 };
 static const char *TELEX_UP[12][6] = {
     {"A","Á","À","Ả","Ã","Ạ"},{"Ă","Ắ","Ằ","Ẳ","Ẵ","Ặ"},{"Â","Ấ","Ầ","Ẩ","Ẫ","Ậ"},
-    {"E","É","È","Ẻ","Ẽ","Ẹ"},{"Ê","Ế","Ề","Ể","Ễ","Ệ"},{"I","Í","Ì","Ỉ","Ĩ","Ị"},
+    {"E","É","È","Ẻ","Ẽ","Ẹ"},{"Ê","Ế","Ề","Ể","Ê","Ệ"},{"I","Í","Ì","Ỉ","Ĩ","Ị"},
     {"O","Ó","Ò","Ỏ","Õ","Ọ"},{"Ô","Ố","Ồ","Ổ","Ỗ","Ộ"},{"Ơ","Ớ","Ờ","Ở","Ỡ","Ợ"},
     {"U","Ú","Ù","Ủ","Ũ","Ụ"},{"Ư","Ứ","Ừ","Ử","Ữ","Ự"},{"Y","Ý","Ỳ","Ỷ","Ỹ","Ỵ"}
 };
@@ -475,4 +395,4 @@ void telex_type(char *buf, size_t max_sz, char raw_ch, bool telex_on, bool upper
     if (len + 1 < max_sz) { buf[len] = ch; buf[len + 1] = '\0'; }
 }
 
-void features_cleanup(void) { free(g_days); free(g_hls); free(g_bms); free(g_book_pos); free(g_done_books); }
+void features_cleanup(void) { free(g_days); free(g_hls); free(g_bms); }
